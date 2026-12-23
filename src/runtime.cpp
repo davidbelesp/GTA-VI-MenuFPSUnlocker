@@ -1,6 +1,8 @@
 #include "runtime.hpp"
 #include <bcrypt.h>
 #include <cstring>
+#include <cmath>
+#include <limits>
 
 namespace menu {
 namespace {
@@ -164,8 +166,13 @@ bool MenuClock::enter(TimerFields timer) noexcept {
         } else if (policy == 0) {
             return true; // The timer already uses only the engine's lower bound.
         } else {
-            for (float fps : {20.f, 30.f, 40.f, 60.f}) {
-                if (value == std::bit_cast<LONG>(1.f / fps) &&
+            // Custom integer frame limits are represented as 1.f / FPS.
+            // Validate the float round-trip rather than enumerating rates.
+            const float seconds = std::bit_cast<float>(value);
+            if (std::isfinite(seconds) && seconds > 0.f && seconds <= 1.f) {
+                const double fps = std::round(1.0 / static_cast<double>(seconds));
+                if (fps >= 1.0 && fps <= std::numeric_limits<float>::max() &&
+                    seconds == 1.f / static_cast<float>(fps) &&
                     InterlockedCompareExchange(timer.minimum, elapsedFloor, value) == value) {
                     previous_ = value;
                     return true;

@@ -145,7 +145,7 @@ void timing() {
     DWORD ticks = 0;
     const TimerFields fields{&minimum, &lower, &policyFlag, &ticks};
     MenuClock clock;
-    for (float cap : {20.f, 30.f, 40.f, 60.f}) {
+    for (float cap : {1.f, 20.f, 30.f, 36.f, 40.f, 48.f, 59.f, 60.f, 72.f, 143.f, 165.f, 1000.f, 3000.f, 4000.f}) {
         const auto initial = std::bit_cast<LONG>(1.f / cap);
         minimum = initial;
         for (int fps : {24, 30, 45, 60, 75, 120, 144, 240}) {
@@ -159,6 +159,21 @@ void timing() {
             clock.leave(fields);
             CHECK(minimum == initial);
         }
+    }
+    // Every positive integer FPS through and above the engine floor.
+    for (unsigned fps = 1; fps <= 100000; ++fps) {
+        minimum = std::bit_cast<LONG>(1.f / static_cast<float>(fps));
+        const LONG original = minimum;
+        CHECK(clock.enter(fields) && minimum == MenuClock::elapsedFloor);
+        CHECK(clock.enter(fields));
+        clock.leave(fields);
+        CHECK(minimum == original);
+    }
+    for (float invalid : {-1.f, 2.f, 1.f / 30.5f, INFINITY, NAN}) {
+        minimum = std::bit_cast<LONG>(invalid);
+        const LONG original = minimum;
+        CHECK(!clock.enter(fields) && minimum == original);
+        clock.leave(fields);
     }
     minimum = std::bit_cast<LONG>(1.f / 30.f);
     CHECK(clock.enter(fields));

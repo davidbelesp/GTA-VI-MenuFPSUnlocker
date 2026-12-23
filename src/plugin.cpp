@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "pacing.hpp"
 #include "log.hpp"
 #ifdef MENU_FPS_AUTO_UPDATE
 #include "update.hpp"
@@ -7,11 +8,14 @@
 #include <intrin.h>
 #include <iterator>
 #include <cstring>
+#include <algorithm>
+#include <thread>
 
 namespace {
 using namespace menu;
 constexpr bool observeOnly = OBSERVE_ONLY != 0;
 constexpr wchar_t logName[] = L"MenuFPSUnlocker.log";
+constexpr wchar_t configName[] = L"MenuFPSUnlocker.ini";
 constexpr const char* screens[] = {"unknown", "other", "pause", "map"};
 
 HMODULE self;
@@ -23,6 +27,13 @@ Address image;
 Wait nativeWait;
 TimerFields timer{};
 MenuClock menuClock;
+MenuPacer pacer;
+unsigned menuFps = 0;
+std::atomic<unsigned> pacingEpoch{0};
+struct PacingWait {
+    std::optional<MenuPacer::Time> deadline;
+    unsigned epoch = 0;
+};
 SRWLOCK clockLock = SRWLOCK_INIT;
 std::atomic<bool> refused{false};
 std::atomic<bool> enabled{false};
@@ -39,14 +50,49 @@ void resetSamples() noexcept {
     refused.store(false);
 }
 
+// Called only beneath clockLock.
+void resetPacer() noexcept {
+    if (pacer.reset()) ++pacingEpoch;
+}
+
+bool waitForMenuFlip(const PacingWait& wait) noexcept {
+    if (!wait.deadline) return true;
+    using namespace std::chrono;
+    // A dedicated high-resolution timer avoids changing system-wide timer
+    // resolution or spinning the rendering thread. Each callback thread
+    // owns its timer; it is never shared between simultaneous callers.
+    struct ThreadTimer {
+        HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        ~ThreadTimer() { if (handle) CloseHandle(handle); }
+    };
+    thread_local ThreadTimer timerHandle;
+    while (enabled.load(std::memory_order_acquire) && pacingEpoch.load() == wait.epoch) {
+        const auto now = MenuPacer::Clock::now();
+        if (now >= *wait.deadline) return true;
+        // Bound cancellation latency, even if configured to one FPS.
+        const auto wake = std::min(*wait.deadline, now + milliseconds(20));
+        using HundredNs = duration<LONGLONG, std::ratio<1, 10000000>>;
+        LARGE_INTEGER due{};
+        due.QuadPart = -ceil<HundredNs>(wake - now).count();
+        if (!timerHandle.handle ||
+            !SetWaitableTimer(timerHandle.handle, &due, 0, nullptr, nullptr, FALSE) ||
+            WaitForSingleObject(timerHandle.handle, 25) == WAIT_FAILED) {
+            std::this_thread::sleep_until(wake);
+        }
+    }
+    return false;
+}
+
 void disable() noexcept {
     AcquireSRWLockExclusive(&clockLock);
     enabled.store(false, std::memory_order_release);
     if (!observeOnly) menuClock.leave(timer);
+    resetPacer();
     ReleaseSRWLockExclusive(&clockLock);
 }
 
-Action protectTime(Screen screen, Action action) noexcept {
+Action protectTime(Screen screen, Action action, PacingWait& wait) noexcept {
     if (observeOnly) return Action::original;
     // The worker can detach at any time. Serialize the small timer edit
     // with detach, never the runtime call, which can wait for another thread.
@@ -55,9 +101,14 @@ Action protectTime(Screen screen, Action action) noexcept {
         action = Action::original;
     } else if (!inMenu(screen)) {
         menuClock.leave(timer);
+        resetPacer();
     } else if (action != Action::original && !menuClock.enter(timer)) {
         refused.store(true);
+        resetPacer();
         action = Action::original;
+    } else if (menuFps && action == Action::flip) {
+        wait.epoch = pacingEpoch.load();
+        wait.deadline = pacer.flip(MenuPacer::Clock::now());
     }
     ReleaseSRWLockExclusive(&clockLock);
     return action;
@@ -73,8 +124,9 @@ HRESULT WINAPI onWait(void* device, UINT kind, UINT timeout, const void* list,
         return nativeWait(device, kind, timeout, list, flags, token);
 
     const auto state = sample(image);
-    const auto action = protectTime(state.screen,
-        decide(state.screen, observeOnly, caller, kind, timeout, list, flags, token));
+    PacingWait pacing;
+    auto action = protectTime(state.screen,
+        decide(state.screen, observeOnly, caller, kind, timeout, list, flags, token), pacing);
     const unsigned packed = static_cast<unsigned>(state.screen) |
         ((static_cast<unsigned>(state.pause + 1) & 255) << 8) |
         ((static_cast<unsigned>(state.map + 1) & 255) << 16);
@@ -82,6 +134,7 @@ HRESULT WINAPI onWait(void* device, UINT kind, UINT timeout, const void* list,
 
     LARGE_INTEGER start, end;
     QueryPerformanceCounter(&start);
+    if (!waitForMenuFlip(pacing)) action = Action::original;
     const auto hr = forward(nativeWait, action, device, kind, timeout, list, flags, token);
     QueryPerformanceCounter(&end);
     blocked.fetch_add(static_cast<unsigned long long>(end.QuadPart - start.QuadPart), std::memory_order_relaxed);
@@ -120,6 +173,22 @@ DWORD WINAPI worker(void*) noexcept {
     const auto host = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
     DiagnosticLog log(logPath, observeOnly ? "observe" : "unlock");
     log.start();
+    if (!observeOnly) {
+        wchar_t configPath[1100]{};
+        if (leaf - exe + 1 + std::size(configName) < std::size(configPath)) {
+            wcsncpy_s(configPath, exe, leaf - exe + 1);
+            wcscat_s(configPath, configName);
+            wchar_t value[32]{};
+            const DWORD size = GetPrivateProfileStringW(L"Menu", L"FPS", L"0",
+                value, static_cast<DWORD>(std::size(value)), configPath);
+            const auto parsed = size < std::size(value) - 1
+                ? parseMenuFps(std::wstring_view(value, size)) : std::nullopt;
+            if (parsed) menuFps = *parsed;
+            else log.line("Invalid [Menu] FPS; using uncapped pacing (0-1000 expected).");
+            pacer = MenuPacer(menuFps);
+        }
+        log.line("Menu FPS cap=%u (0=uncapped)", menuFps);
+    }
 #ifdef MENU_FPS_AUTO_UPDATE
     // A new release may add an exact profile for a currently unsupported build.
     for (const auto& profile : builds) {

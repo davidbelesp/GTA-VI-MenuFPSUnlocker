@@ -1,6 +1,6 @@
 # Menu FPS Unlocker
 
-A Windows x64 ASI plugin for the pause menu, its tabs and the full-screen map in Grand Theft Auto VI 1.0.2.1. It removes the blocking frame wait on these screens. It sets no FPS target and leaves gameplay timing, VSync and frame generation settings alone.
+A Windows x64 ASI plugin for the pause menu, its tabs and the full-screen map in Grand Theft Auto VI 1.0.2.1. It removes the blocking frame wait on these screens. By default it sets no FPS target. An optional menu-only FPS cap leaves gameplay timing, VSync and frame generation settings alone.
 
 **New in v0.1.7** — Adds exact profiles for VODKA 0.9.0 and Tequila 0.5.1–0.5.2. [GitHub release updates](#automatic-updates) are enabled by default. You can turn them off before the first launch.
 
@@ -66,11 +66,26 @@ Some forks have a generic build ID or none at all. The plugin also checks the ru
 
 ## Install or remove
 
-1. Close the game. Put one copy of **`MenuFPSUnlocker.asi`** in the active runtime's `mods` folder, usually beside the executable listed above. Replace the old copy when upgrading. No configuration file is needed.
+1. Close the game. Put one copy of **`MenuFPSUnlocker.asi`** in the active runtime's `mods` folder, usually beside the executable listed above. Replace the old copy when upgrading. No configuration file is needed unless you want to set a menu-only cap.
 2. Launch normally. Check the latest session in `MenuFPSUnlocker.log` beside that executable for `mode=unlock`, the recognized runtime and `Active on 1.0.2.1`.
 3. Open the pause menu, visit the map and resume play. The log should show `UI -> pause`, `UI -> map` and `UI -> other`.
 
 Close the game before replacing or removing the ASI. The active copy stays in memory until exit. The log rolls over at about 1 MiB and retains one backup (`MenuFPSUnlocker.log.1`). The plugin does not edit game files or saved settings.
+
+## Optional menu FPS cap
+
+To limit native pause-menu and map frame rates, create `MenuFPSUnlocker.ini`
+beside the runtime executable (the same directory as `MenuFPSUnlocker.log`):
+
+```ini
+[Menu]
+FPS=72
+```
+
+Choose an integer from 1 through 1000, or use 0 (the default) for uncapped
+menus. Restart to apply changes. The cap is a ceiling, not a guarantee of
+achievable FPS. Gameplay limits and the existing real-time animation fix
+are unchanged. Invalid values keep the existing uncapped behavior.
 
 ## Automatic updates
 

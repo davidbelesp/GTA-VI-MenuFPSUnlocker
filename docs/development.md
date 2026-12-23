@@ -16,11 +16,18 @@ Each relevant frame event samples the current pause menu and map state directly.
 
 For a recognized blocking wait on a target screen, the plugin asks the original runtime function to poll immediately. The runtime still handles frame tokens and accounting. Ordinary polls, unrelated waits and the configured frame interval keep their original behavior. A runtime error disables the override and requests restoration of the previous callback.
 
+A nonzero menu cap adds an absolute steady-clock schedule to confirmed menu
+flip events only. The runtime still issues the original tokens, and origin
+and poll events never sleep. The schedule resets on exit, refusal of the
+timer override, or detach. Windows high-resolution waitable timers sleep
+outside the timer lock; missed deadlines rebase and do not issue catch-up
+frames. The observation build does not pace frames.
+
 ## Keeping animations at real-time speed
 
 The engine measures elapsed time and can round short frames up to the configured minimum time step. A 30 FPS minimum step of 33.3 ms would advance the affected clocks by two seconds during 60 frames rendered in one second. Removing just the wait exposed this behavior.
 
-On a verified target screen, before converting a blocking wait, the plugin temporarily lowers the shared minimum to the existing engine lower bound. This lets the engine use its own measured time and retain its maximum step, pause handling and time scaling. No controller sensitivity, saved settings or executable instructions change. The field is shared with any other systems still ticking during a menu. The first recognized wait outside the menu, an unreadable UI state, an error or an unload restores the original minimum if the plugin still owns the value. A conflicting write takes priority. Unknown timing settings retain stock pacing.
+On a verified target screen, before converting a blocking wait, the plugin temporarily lowers the shared minimum to the existing engine lower bound. This lets the engine use its own measured time and retain its maximum step, pause handling and time scaling. No controller sensitivity, saved settings or executable instructions change. The field is shared with any other systems still ticking during a menu. The first recognized wait outside the menu, an unreadable UI state, an error or an unload restores the original minimum if the plugin still owns the value. A conflicting write takes priority. Positive integer FPS limits are recognized by round-tripping the stored floating-point reciprocal, including custom rates; invalid or conflicting timing settings retain stock pacing.
 
 The log compares an unscaled, minimum-step-limited engine timer against elapsed wall time. Use a build whose startup header includes `timer=continuous`. The initial test build used a gameplay clock that stopped in pause. The summary leaves the ratio blank for missing or frozen samples. Compare full windows on one screen. Transitions, long stalls, loading and engine pauses can skew individual windows. Two consecutive stable converted windows above 1.15× trigger restoration and disable the plugin until restart. This timer cannot independently verify every input or animation subsystem.
 
@@ -54,7 +61,7 @@ The ZIP contains the ASI and a root `SHA256SUMS.txt` with one lowercase SHA-256 
 
 The default tests use synthetic UI states, simulated waits, a private callback table and an unsupported test host. They require no game or third-party files. Coverage includes 50 menu cycles, 100,000 map waits and 100 callback installation and restoration cycles. Each profile is tested for correct selection with a synthetic digest and rejection of changed image headers, unreadable memory, mismatched build markers where present, changes to each device entry and changes to the frame wait function.
 
-Timing tests model 24–240 FPS, conflicting writes, restoration and the speed guard. A test-only loader exercises the compiled ASI with repeated callbacks and temporary modules on an unsupported host. It checks notifications and registration without loading the game. Never install the files under `loader-tests`. The Windows workflow builds and tests both variants without publishing artifacts.
+Timing tests model 24–240 FPS, check integer gameplay limits from 1 to 100,000 FPS, conflicting writes, restoration and the speed guard. The menu pacer tests strict configuration parsing, uncapped behavior, 120,000 scheduled frames, stalls and reset. A test-only loader exercises the compiled ASI with repeated callbacks and temporary modules on an unsupported host. It checks notifications and registration without loading the game. Never install the files under `loader-tests`. The Windows workflow builds and tests both variants without publishing artifacts.
 
 The updater test generates local ZIP fixtures and exercises version ordering, invalid metadata, corrupt packages, duplicate entries, offline mode, changed files, replacement of a mapped image and backup rotation. It makes no network requests. Run `build/release/Release/update_tests.exe --probe` separately to fetch and verify the current public Windows release in memory without installing it.
 
