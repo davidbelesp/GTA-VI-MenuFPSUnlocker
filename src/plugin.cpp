@@ -117,42 +117,49 @@ DWORD WINAPI worker(void*) noexcept {
     if (!leaf || leaf - exe + 1 + std::size(logName) >= std::size(logPath)) return 0;
     wcsncpy_s(logPath, exe, leaf - exe + 1);
     wcscat_s(logPath, logName);
-    const auto host = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
+    const auto process = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
     DiagnosticLog log(logPath, observeOnly ? "observe" : "unlock");
     log.start();
 #ifdef MENU_FPS_AUTO_UPDATE
     // A new release may add an exact profile for a currently unsupported build.
     for (const auto& profile : builds) {
-        if (_wcsicmp(leaf + 1, profile.exe.data()) == 0) {
+        if (profile.module != tequilaNative && _wcsicmp(leaf + 1, profile.module.data()) == 0) {
             updates::start(self);
             break;
         }
     }
 #endif
+    // Classic hosts the device in the executable and the game in a DLL.
+    // Native PC reverses those roles. Hold the DLL while the callback can run.
+    HMODULE companion = nullptr;
+    const bool native = _wcsicmp(leaf + 1, L"tequila.exe") == 0 &&
+        GetModuleHandleExW(0, tequilaNative, &companion);
+    const auto host = native ? reinterpret_cast<Address>(companion) : process;
     const char* reason = nullptr;
-    const Runtime* rt = identify(host, leaf + 1, &reason);
+    const Runtime* rt = identify(host, native ? tequilaNative : leaf + 1, &reason);
     if (!rt) {
         log.line("Inactive: %s.", reason);
+        if (companion) FreeLibrary(companion);
         return 0;
     }
     log.line("Runtime %s%s%s", rt->label, rt->build.empty() ? "" : " ", rt->build.data());
-    HMODULE game = nullptr;
-    for (unsigned attempt = 0; attempt < 1200 && !game; ++attempt) {
-        if (!GetModuleHandleExW(0, gameName, &game)) Sleep(100);
+    for (unsigned attempt = 0; attempt < 1200 && !companion; ++attempt) {
+        if (!GetModuleHandleExW(0, gameName, &companion)) Sleep(100);
     }
-    if (!game) {
+    if (!companion) {
         log.line("Inactive: timed out waiting for the game module.");
         return 0;
     }
-    if (!compatibleGame(reinterpret_cast<Address>(game))) {
+    const auto game = native ? process : reinterpret_cast<Address>(companion);
+    if (!compatibleGame(game, native ? rt->build : std::string_view{})) {
         log.line("Inactive: game layout check failed for Series X 1.0.2.1.");
-        FreeLibrary(game);
+        FreeLibrary(companion);
         return 0;
     }
-    timer = timerFields(reinterpret_cast<Address>(game));
+    timer = timerFields(game);
     if (!timerAccessible(timer)) {
         log.line("Inactive: game timer data unavailable.");
-        FreeLibrary(game);
+        FreeLibrary(companion);
         return 0;
     }
 
@@ -162,10 +169,10 @@ DWORD WINAPI worker(void*) noexcept {
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                             reinterpret_cast<LPCWSTR>(self), &pinned)) {
         log.line("Inactive: cannot retain the callback module.");
-        FreeLibrary(game);
+        FreeLibrary(companion);
         return 0;
     }
-    image = reinterpret_cast<Address>(game);
+    image = game;
     nativeWait = reinterpret_cast<Wait>(host + rt->waitRva);
     auto* slot = reinterpret_cast<Wait*>(host + rt->tableRva) + waitSlot;
     LARGE_INTEGER frequency;

@@ -78,7 +78,7 @@ struct Snapshot {
 
 const Runtime* identify(Address host, std::wstring_view name, const char** reason = nullptr,
                         std::span<const Runtime> profiles = builds) noexcept;
-bool compatibleGame(Address image) noexcept;
+bool compatibleGame(Address image, std::string_view nativeBuild = {}) noexcept;
 Snapshot sample(Address game) noexcept;
 Snapshot inspect(Address game, const volatile Entry* entries, unsigned count) noexcept;
 bool replace(Wait* slot, Wait expected, Wait next) noexcept;

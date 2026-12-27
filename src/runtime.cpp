@@ -8,14 +8,44 @@ template<typename T> T at(Address location) noexcept {
     return *reinterpret_cast<const volatile T*>(location);
 }
 
-bool matches(Address base, DWORD stamp, DWORD size) noexcept {
+const IMAGE_NT_HEADERS64* headers(Address base, DWORD stamp) noexcept {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE ||
-        dos->e_lfanew < 0x40 || dos->e_lfanew > 0x1000) return false;
+        dos->e_lfanew < 0x40 || dos->e_lfanew > 0x1000) return nullptr;
     const auto* h = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-    return h->Signature == IMAGE_NT_SIGNATURE && h->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
-        h->FileHeader.TimeDateStamp == stamp && h->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
-        h->OptionalHeader.SizeOfImage == size;
+    if (h->Signature != IMAGE_NT_SIGNATURE || h->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        h->FileHeader.TimeDateStamp != stamp || h->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return nullptr;
+    return h;
+}
+
+// Tequila Native PC appends two sections to the title. Its mod loader can
+// temporarily report the original image size while loading ASIs. Require the
+// same original title and renderer build in both header states.
+bool nativeTitle(Address image, const IMAGE_NT_HEADERS64& nt, std::string_view build) noexcept {
+    if (nt.FileHeader.NumberOfSections != 12 ||
+        nt.FileHeader.SizeOfOptionalHeader != sizeof(IMAGE_OPTIONAL_HEADER64) ||
+        nt.OptionalHeader.SectionAlignment != 0x1000) return false;
+    const auto* sections = reinterpret_cast<const IMAGE_SECTION_HEADER*>(&nt + 1);
+    const auto& data = sections[10];
+    const auto& code = sections[11];
+    constexpr DWORD nameOffset = 72; // Immediately after the native program's Kept record.
+    const auto dataEnd = Address{gameSize} + data.Misc.VirtualSize;
+    const auto codeStart = (dataEnd + 0xfff) & ~Address{0xfff};
+    if (std::memcmp(data.Name, ".pcdata", 8) || std::memcmp(code.Name, ".pctext", 8) ||
+        data.VirtualAddress != gameSize || data.Misc.VirtualSize <= nameOffset + build.size() ||
+        code.VirtualAddress != codeStart || code.Misc.VirtualSize != 6 ||
+        (nt.OptionalHeader.SizeOfImage != gameSize && nt.OptionalHeader.SizeOfImage != codeStart + 0x1000))
+        return false;
+
+    constexpr auto titleHash = parseDigest("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93");
+    const auto kept = image + gameSize;
+    return !std::memcmp(reinterpret_cast<const void*>(kept), "HUSTLER2", 8) &&
+        !std::memcmp(reinterpret_cast<const void*>(kept + 8), titleHash.data(), titleHash.size()) &&
+        at<DWORD>(kept + 48) == gameSize && at<DWORD>(kept + 60) == 10 &&
+        at<DWORD>(kept + 64) == gameSize + nameOffset &&
+        !std::memcmp(reinterpret_cast<const void*>(kept + nameOffset), build.data(), build.size()) &&
+        at<BYTE>(kept + nameOffset + build.size()) == 0;
 }
 
 constexpr DWORD inputSize() noexcept {
@@ -71,10 +101,11 @@ const Runtime* findRuntime(Address host, std::wstring_view name, const char*& is
                            std::span<const Runtime> profiles) noexcept {
     issue = "unsupported runtime executable";
     for (const Runtime& r : profiles) {
-        if (name.size() != r.exe.size() ||
-            _wcsnicmp(name.data(), r.exe.data(), name.size()) != 0) continue;
+        if (name.size() != r.module.size() ||
+            _wcsnicmp(name.data(), r.module.data(), name.size()) != 0) continue;
         issue = "unsupported runtime timestamp or image size";
-        if (!matches(host, r.stamp, r.imageSize)) continue;
+        const auto* nt = headers(host, r.stamp);
+        if (!nt || nt->OptionalHeader.SizeOfImage != r.imageSize) continue;
         // The name and PE metadata select a unique candidate. Verify its
         // build marker (when present), table and frame wait before attaching.
         const auto table = host + r.tableRva;
@@ -115,9 +146,13 @@ const Runtime* identify(Address host, std::wstring_view name, const char** reaso
     }
 }
 
-bool compatibleGame(Address image) noexcept {
+bool compatibleGame(Address image, std::string_view nativeBuild) noexcept {
     __try {
-        return matches(image, gameStamp, gameSize) && matchesLayout(image);
+        const auto* nt = headers(image, gameStamp);
+        if (!nt) return false;
+        const bool valid = nativeBuild.empty() ? nt->OptionalHeader.SizeOfImage == gameSize
+                                                : nativeTitle(image, *nt, nativeBuild);
+        return valid && matchesLayout(image);
     } __except(GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ?
                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {

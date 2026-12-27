@@ -20,7 +20,7 @@ consteval Digest parseDigest(const char (&hex)[65]) {
 
 struct Runtime {
     const char* label;
-    std::wstring_view exe;
+    std::wstring_view module;
     std::string_view build;
     DWORD stamp;
     DWORD imageSize;
@@ -33,9 +33,17 @@ struct Runtime {
     Digest waitDigest;
 };
 
+inline constexpr wchar_t tequilaNative[] = L"tequila_native.dll";
+
 // One entry per distinct Windows x64 runtime. Some forks share a generic
 // "dev" ID or have no ID. Every entry requires its own wait function hash.
 inline constexpr Runtime builds[] = {
+    {"Tequila 0.7.2", L"tequila.exe", "TEQUILA-BUILD-ID:207a096cdfc8-20261226230847;",
+     1798327245, 0x5374000, 0x171432a, 0x22c6738, 0x54fc60, 0x550020, 0x551f80, 0x1de4,
+     parseDigest("e31b68cc7113087d3b570c9d512b7c6981b44a5e3807e474f49741ee0b7df37d")},
+    {"Tequila 0.7.2 Native PC", tequilaNative, "207a096cdfc8-20261226230847",
+     1798326761, 0x1c1c000, 0xe291e6, 0x1140750, 0x89f670, 0x89fac0, 0x8a0ee0, 0x1372,
+     parseDigest("677bc4efa8c626d191980e5e2a587a526321e38d859bdf3d1660acefa11c4f09")},
     {"Tequila 0.5.2", L"tequila.exe", "TEQUILA-BUILD-ID:109f766b574e-20261221182555;",
      1797877921, 0x3879000, 0x14304cf, 0x1a01b20, 0x486440, 0x486750, 0x4886b0, 0x1de4,
      parseDigest("5942ece19017f0dcbcd7d3981693f6f8b44de8203668789f615d74120cc10729")},
@@ -169,7 +177,8 @@ inline constexpr Runtime builds[] = {
 
 static_assert([] {
     for (const auto& r : builds) {
-        if (r.exe.empty() || !r.imageSize || (r.build.empty() != (r.buildRva == 0)) ||
+        if (r.module.empty() || !r.imageSize || (r.build.empty() != (r.buildRva == 0)) ||
+            (r.module == tequilaNative && r.build.empty()) ||
             r.buildRva >= r.imageSize || r.build.size() > r.imageSize - r.buildRva ||
             !r.tableRva || r.tableRva % 8 || r.tableRva >= r.imageSize || 82 * 8 > r.imageSize - r.tableRva ||
             !r.intervalRva || r.intervalRva >= r.imageSize || !r.statsRva || r.statsRva >= r.imageSize ||
@@ -177,7 +186,7 @@ static_assert([] {
             return false;
         for (const auto& other : builds) {
             if (&other != &r && r.stamp == other.stamp && r.imageSize == other.imageSize &&
-                r.exe == other.exe) return false;
+                r.module == other.module) return false;
         }
     }
     return true;

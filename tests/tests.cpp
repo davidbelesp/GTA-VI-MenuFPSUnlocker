@@ -195,17 +195,17 @@ void checkRuntimeGuards(BYTE* image, const Runtime& rt) {
     CHECK(!identify(host, L"unknown.exe", &reason) && std::strstr(reason, "executable"));
     for (auto i : {78, 80, 81}) {
         ++slots[i];
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "device table"));
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "device table"));
         --slots[i];
     }
     if (!rt.build.empty()) {
         image[rt.buildRva] ^= 1;
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "build ID"));
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "build ID"));
         image[rt.buildRva] ^= 1;
     }
     for (DWORD offset : {0ul, rt.waitSize / 2, rt.waitSize - 1}) {
         image[rt.waitRva + offset] ^= 1;
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "fingerprint"));
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "fingerprint"));
         image[rt.waitRva + offset] ^= 1;
     }
 }
@@ -225,7 +225,7 @@ void runtimeProfiles() {
         nt->OptionalHeader.SizeOfImage = rt.imageSize;
         const auto host = reinterpret_cast<Address>(image);
         const char* reason = nullptr;
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "unreadable"));
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "unreadable"));
         if (!rt.build.empty()) {
             CHECK(VirtualAlloc(image + rt.buildRva, rt.build.size(), MEM_COMMIT, PAGE_READWRITE));
             std::memcpy(image + rt.buildRva, rt.build.data(), rt.build.size());
@@ -238,7 +238,7 @@ void runtimeProfiles() {
         slots[81] = host + rt.statsRva;
         checkRuntimeGuards(image, rt);
         // Even a matching marker and valid table cannot authorize synthetic code.
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "fingerprint"));
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "fingerprint"));
         // Exercise positive selection in CI with a private copy of the profiles
         // and the standard SHA-256 test vector for "abc".
         auto fixtures = std::to_array(builds);
@@ -246,16 +246,65 @@ void runtimeProfiles() {
         current.waitSize = 3;
         current.waitDigest = parseDigest("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         std::memcpy(image + rt.waitRva, "abc", 3);
-        CHECK(identify(host, rt.exe, &reason, fixtures) == &current && !reason);
-        CHECK(!identify(host, rt.exe, &reason) && std::strstr(reason, "fingerprint"));
+        CHECK(identify(host, rt.module, &reason, fixtures) == &current && !reason);
+        CHECK(!identify(host, rt.module, &reason) && std::strstr(reason, "fingerprint"));
         ++nt->FileHeader.TimeDateStamp;
-        CHECK(!identify(host, rt.exe, &reason, fixtures) && std::strstr(reason, "timestamp"));
+        CHECK(!identify(host, rt.module, &reason, fixtures) && std::strstr(reason, "timestamp"));
         --nt->FileHeader.TimeDateStamp;
         ++nt->OptionalHeader.SizeOfImage;
-        CHECK(!identify(host, rt.exe, &reason, fixtures) && std::strstr(reason, "image size"));
+        CHECK(!identify(host, rt.module, &reason, fixtures) && std::strstr(reason, "image size"));
         CHECK(VirtualFree(image, 0, MEM_RELEASE));
     }
     puts("PASS runtime profiles, build IDs, image faults, device entries and fingerprints");
+}
+
+// Model Tequila's two appended sections in the private title fixture.
+// The original game ranges must still match in both mod-loader header states.
+void checkNativeTitle(BYTE* copy) {
+    const auto base = reinterpret_cast<Address>(copy);
+    constexpr char build[] = "207a096cdfc8-20261226230847";
+    CHECK(!compatibleGame(base, build));
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(copy);
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(copy + dos->e_lfanew);
+    CHECK(nt->FileHeader.NumberOfSections == 10);
+    nt->FileHeader.NumberOfSections = 12;
+    auto* sections = IMAGE_FIRST_SECTION(nt);
+    std::memcpy(sections[10].Name, ".pcdata", 8);
+    sections[10].VirtualAddress = gameSize;
+    sections[10].Misc.VirtualSize = 0x900;
+    std::memcpy(sections[11].Name, ".pctext", 8);
+    sections[11].VirtualAddress = gameSize + 0x1000;
+    sections[11].Misc.VirtualSize = 6;
+    CHECK(!compatibleGame(base, build)); // Unreadable native metadata.
+    auto* kept = copy + gameSize;
+    CHECK(VirtualAlloc(kept, 4096, MEM_COMMIT, PAGE_READWRITE));
+    constexpr auto hash = parseDigest("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93");
+    std::memcpy(kept, "HUSTLER2", 8);
+    std::memcpy(kept + 8, hash.data(), hash.size());
+    *reinterpret_cast<DWORD*>(kept + 48) = gameSize;
+    *reinterpret_cast<DWORD*>(kept + 60) = 10;
+    *reinterpret_cast<DWORD*>(kept + 64) = gameSize + 72;
+    std::memcpy(kept + 72, build, sizeof(build));
+    CHECK(compatibleGame(base, build));
+    nt->OptionalHeader.SizeOfImage = gameSize + 0x2000;
+    CHECK(compatibleGame(base, build) && !compatibleGame(base));
+    CHECK(!compatibleGame(base, "207a096cdfc8"));
+    for (auto offset : {0, 8, 39, 48, 60, 64, 72, 99}) {
+        kept[offset] ^= 1;
+        CHECK(!compatibleGame(base, build));
+        kept[offset] ^= 1;
+    }
+    ++nt->OptionalHeader.SizeOfImage;
+    CHECK(!compatibleGame(base, build));
+    --nt->OptionalHeader.SizeOfImage;
+    ++sections[10].VirtualAddress;
+    CHECK(!compatibleGame(base, build));
+    --sections[10].VirtualAddress;
+    copy[flipReturn - 1] ^= 1;
+    CHECK(!compatibleGame(base, build));
+    copy[flipReturn - 1] ^= 1;
+    CHECK(compatibleGame(base, build));
+    puts("PASS Native PC title fixture, both image sizes, build pairing and layout guards");
 }
 
 // SEC_IMAGE_NO_EXECUTE maps PE sections in their normal layout without
@@ -272,7 +321,7 @@ void checkImage(const wchar_t* file, bool game) {
     if (game) {
         CHECK(compatibleGame(address));
         // Make a private, sparse test fixture. Never alter the mapped file.
-        auto* copy = static_cast<BYTE*>(VirtualAlloc(nullptr, gameSize, MEM_RESERVE, PAGE_NOACCESS));
+        auto* copy = static_cast<BYTE*>(VirtualAlloc(nullptr, gameSize + 0x2000, MEM_RESERVE, PAGE_NOACCESS));
         CHECK(copy);
         const auto local = reinterpret_cast<Address>(copy);
         CHECK(VirtualAlloc(copy, 4096, MEM_COMMIT, PAGE_READWRITE));
@@ -293,6 +342,7 @@ void checkImage(const wchar_t* file, bool game) {
             }
         }
         CHECK(compatibleGame(local));
+        checkNativeTitle(copy);
         CHECK(VirtualFree(copy, 0, MEM_RELEASE));
         std::printf("PASS rejected incomplete image and %u single-byte changes\n", mutations);
     } else {
@@ -301,7 +351,7 @@ void checkImage(const wchar_t* file, bool game) {
         const Runtime* rt = nullptr;
         const auto name = std::filesystem::path(file).filename().wstring();
         for (const auto& candidate : builds) {
-            if (_wcsicmp(name.c_str(), candidate.exe.data()) == 0 &&
+            if (_wcsicmp(name.c_str(), candidate.module.data()) == 0 &&
                 nt->FileHeader.TimeDateStamp == candidate.stamp &&
                 nt->OptionalHeader.SizeOfImage == candidate.imageSize) {
                 rt = &candidate;
