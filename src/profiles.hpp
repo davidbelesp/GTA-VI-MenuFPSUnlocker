@@ -38,6 +38,12 @@ inline constexpr wchar_t tequilaNative[] = L"tequila_native.dll";
 // One entry per distinct Windows x64 runtime. Some forks share a generic
 // "dev" ID or have no ID. Every entry requires its own wait function hash.
 inline constexpr Runtime builds[] = {
+    {"Tequila 0.8.1", L"tequila.exe", "TEQUILA-BUILD-ID:7a1051a2343a-20261228041556;",
+     1798432011, 0x5778000, 0x174a522, 0x269d630, 0x55b460, 0x55b840, 0x55d7e0, 0x1e24,
+     parseDigest("e97c1e0f8e8f12fa0820210de587a87abcbe57452b1def196e03e5a91a484cec")},
+    {"Tequila 0.8.1 Native PC", tequilaNative, "7a1051a2343a-20261228041556",
+     1798431594, 0x2239000, 0x103ce26, 0x1681ce0, 0x9da1e0, 0x9da690, 0x9dbcf0, 0x1535,
+     parseDigest("ae90345f79dc9235b2595ebbb3de4f889f3b2f1cd2d2f11882b64073df8a47c7")},
     {"Tequila 0.7.2", L"tequila.exe", "TEQUILA-BUILD-ID:207a096cdfc8-20261226230847;",
      1798327245, 0x5374000, 0x171432a, 0x22c6738, 0x54fc60, 0x550020, 0x551f80, 0x1de4,
      parseDigest("e31b68cc7113087d3b570c9d512b7c6981b44a5e3807e474f49741ee0b7df37d")},

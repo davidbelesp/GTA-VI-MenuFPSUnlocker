@@ -6,7 +6,7 @@ The C++20 plugin uses the static MSVC runtime and Windows system libraries. A wo
 
 The ASI checks the module that owns the device table against the profiles in `src/profiles.hpp`. The filename, PE timestamp and image size identify a single candidate. A compile-time check rejects duplicate candidates and out-of-bounds ranges. The ASI verifies the build marker when available and checks the interval, wait and statistics entries in the device table. It also checks a SHA-256 digest of the runtime's frame wait function, including on forks that share a generic build ID. Any mismatch or unreadable image keeps the plugin inactive. The log names the matched runtime and version.
 
-In Classic, `tequila.exe` owns the device table and the game runs in a separate DLL. In [Tequila 0.7.2 Native PC](https://github.com/recompdev/tequila/tree/v0.7.2/native), the main executable contains the game and `tequila_native.dll` owns the device table. The plugin checks the generated executable's two appended sections, original title identifier and build ID against the renderer. The loader can temporarily report the original image size while loading mods. Both header states require the same game layout digest.
+In Classic, `tequila.exe` owns the device table and the game runs in a separate DLL. In Tequila [0.8.1](https://github.com/recompdev/tequila/tree/v0.8.1/native) and [0.7.2](https://github.com/recompdev/tequila/tree/v0.7.2/native) Native PC, the main executable contains the game and `tequila_native.dll` owns the device table. The plugin checks the generated executable's two appended sections, original title identifier and build ID against the renderer. The loader can temporarily report the original image size while loading mods. Both header states require the same game layout digest.
 
 The [compatibility table](../README.md#launcher-compatibility) lists the versions recognized by each mod release. Two SandyPascal packages use the same executable. The VODKA RDNA package contains two distinct executables. A frontend that starts an existing runtime needs no separate profile as long as it preserves the executable and loads the ASI.
 
@@ -23,6 +23,8 @@ For a recognized blocking wait on a target screen, the plugin asks the original 
 The engine measures elapsed time and can round short frames up to the configured minimum time step. A 30 FPS minimum step of 33.3 ms would advance the affected clocks by two seconds during 60 frames rendered in one second. Removing just the wait exposed this behavior.
 
 On a verified target screen, before converting a blocking wait, the plugin temporarily lowers the shared minimum to the existing engine lower bound. This lets the engine use its own measured time and retain its maximum step, pause handling and time scaling. No controller sensitivity, saved settings or executable instructions change. The field is shared with any other systems still ticking during a menu. The first recognized wait outside the menu, an unreadable UI state, an error or an unload restores the original minimum if the plugin still owns the value. A conflicting write takes priority. Unknown timing settings retain stock pacing.
+
+Tequila can refresh settings while the menu stays open. If the exact saved minimum returns with the same enabled policy and lower bound, the plugin uses an atomic compare-and-exchange to reapply the override. A later eligible wait must see the override still in place before another retry is allowed. A different minimum, an immediate second reset or a failed exchange leaves the other writer in control until menu exit. Each sample records successful retries in `timer_reapplied`.
 
 The log compares an unscaled, minimum-step-limited engine timer against elapsed wall time. Use a build whose startup header includes `timer=continuous`. The initial test build used a gameplay clock that stopped in pause. The summary leaves the ratio blank for missing or frozen samples. Compare full windows on one screen. Transitions, long stalls, loading and engine pauses can skew individual windows. Two consecutive stable converted windows above 1.15× trigger restoration and disable the plugin until restart. This timer cannot independently verify every input or animation subsystem.
 
@@ -45,10 +47,10 @@ The installer writes and flushes a temporary file in `mods`, checks it against t
 
 ```powershell
 cmake --build build/release --config Release --target package_update
-build/release/Release/update_tests.exe --verify build/release/packages/Release/MenuFPSUnlocker-v0.1.8-win64.zip
+build/release/Release/update_tests.exe --verify build/release/packages/Release/MenuFPSUnlocker-v0.1.10-win64.zip
 ```
 
-3. Use a matching stable release tag such as `v0.1.8` and attach the generated `MenuFPSUnlocker-v0.1.8-win64.zip` to that GitHub release. The packaging target runs locally and never publishes. GitHub must report the release as latest and provide its ZIP digest. Publish a higher version for corrections, since clients skip equal and older versions.
+3. Use a matching stable release tag such as `v0.1.10` and attach the generated `MenuFPSUnlocker-v0.1.10-win64.zip` to that GitHub release. The packaging target runs locally and never publishes. GitHub must report the release as latest and provide its ZIP digest. Publish a higher version for corrections, since clients skip equal and older versions.
 
 The ZIP contains the ASI and a root `SHA256SUMS.txt` with one lowercase SHA-256 digest, two spaces and `MenuFPSUnlocker.asi`. The plugin is limited to 4 MiB. Keep the versioned startup message and `ViceHookOnLoad` export for compatibility with existing updaters. The miniz license is embedded in the binary and included in the ZIP.
 
@@ -62,7 +64,7 @@ The updater test generates local ZIP fixtures and exercises version ordering, in
 
 For additional local checks, run `menu_tests.exe` with the game image path followed by one or more runtime executable paths in any order. Keep the original runtime filenames. The tests use read-only, non-executable mappings. The layout test makes a private memory copy of just the regions it checks. It verifies that a missing game region or a change to any individual byte of the game digest input prevents activation. The runtime test checks the relocated device table and the actual wait digest, then changes bytes at the start, middle and end of the function to verify rejection.
 
-For Tequila 0.7.2, pass the Classic game image first, then the main `tequila.exe` and `native/tequila_native.dll`. The test models the two Native PC header states on the private game fixture and checks that mismatched build IDs, title metadata and game code are rejected.
+For Tequila 0.8.1 or 0.7.2, pass the Classic game image first, then the main `tequila.exe` and `native/tequila_native.dll`. For each supported Native PC build, the test models both header sizes on a private game fixture. It checks that a renderer from a different build, changed title metadata and modified game code are rejected.
 
 Before adding another profile, confirm ASI loading, the game module identity, the wait interface, zero-timeout behavior and token handling for that exact build. Check the function range for relocations before calculating the digest. A successful offline check verifies the executable layout. Record live menu frame times, clock behavior and gameplay restoration separately. Never attach local images, memory dumps or full logs to test reports.
 

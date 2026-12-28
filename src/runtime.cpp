@@ -187,6 +187,7 @@ void MenuClock::leave(TimerFields timer) noexcept {
     if (previous_) InterlockedCompareExchange(timer.minimum, previous_, elapsedFloor);
     previous_ = 0;
     conflict_ = false;
+    reapplied_ = false;
 }
 
 bool MenuClock::enter(TimerFields timer) noexcept {
@@ -195,7 +196,18 @@ bool MenuClock::enter(TimerFields timer) noexcept {
     const BYTE policy = *timer.useMinimum;
     if (*timer.lowerBound == elapsedFloor && policy <= 1) {
         if (previous_) {
-            if (value == elapsedFloor) return true;
+            if (value == elapsedFloor) {
+                reapplied_ = false;
+                return true;
+            }
+            // A settings refresh can restore the exact pre-menu minimum.
+            // Retry only once until a later wait confirms the edit held.
+            // A new cap, a competing writer or a lost race still wins.
+            if (policy == 1 && value == previous_ && !reapplied_ &&
+                InterlockedCompareExchange(timer.minimum, elapsedFloor, previous_) == previous_) {
+                reapplied_ = true;
+                return true;
+            }
         } else if (policy == 0) {
             return true; // The timer already uses only the engine's lower bound.
         } else {

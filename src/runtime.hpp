@@ -56,9 +56,11 @@ bool timerAccessible(TimerFields timer) noexcept;
 class MenuClock {
     LONG previous_ = 0;
     bool conflict_ = false;
+    bool reapplied_ = false;
 public:
     static constexpr LONG elapsedFloor = std::bit_cast<LONG>(1.0f / 3000.0f);
     bool enter(TimerFields timer) noexcept;
+    bool reapplied() const noexcept { return reapplied_; }
     void leave(TimerFields timer) noexcept;
 };
 

@@ -139,6 +139,62 @@ void rotation() {
     puts("PASS rolling diagnostic log, version and mode");
 }
 
+void menuTimerResets() {
+    const LONG stock = std::bit_cast<LONG>(1.f / 30.f);
+    LONG minimum = stock, lower = MenuClock::elapsedFloor;
+    BYTE policyFlag = 1;
+    DWORD ticks = 0;
+    const TimerFields fields{&minimum, &lower, &policyFlag, &ticks};
+    MenuClock clock;
+
+    // Tequila can reapply display settings mid-visit, even several times.
+    // The old conflict latch kept every subsequent wait at 30 FPS until exit.
+    for (int visit = 0; visit < 2; ++visit) {
+        for (int frame = 0; frame < 300; ++frame) {
+            const bool reset = frame == 120 || frame == 168 || frame == 174;
+            if (reset) minimum = stock;
+            CHECK(clock.enter(fields));
+            CHECK(clock.reapplied() == reset);
+            CHECK(minimum == MenuClock::elapsedFloor);
+        }
+        clock.leave(fields);
+        CHECK(minimum == stock);
+    }
+
+    // A competing writer restoring the cap every wait must win.
+    CHECK(clock.enter(fields));
+    minimum = stock;
+    CHECK(clock.enter(fields));
+    minimum = stock;
+    CHECK(!clock.enter(fields) && !clock.reapplied() && minimum == stock);
+    CHECK(!clock.enter(fields) && minimum == stock);
+    clock.leave(fields);
+    // Close immediately after a successful retry, then reopen normally.
+    CHECK(clock.enter(fields) && !clock.reapplied());
+    minimum = stock;
+    CHECK(clock.enter(fields) && clock.reapplied());
+    clock.leave(fields);
+    CHECK(minimum == stock && !clock.reapplied());
+    CHECK(clock.enter(fields));
+    minimum = stock;
+    lower = 0;
+    CHECK(!clock.enter(fields) && minimum == stock);
+    clock.leave(fields);
+    lower = MenuClock::elapsedFloor;
+    CHECK(clock.enter(fields));
+    minimum = stock;
+    policyFlag = 2;
+    CHECK(!clock.enter(fields) && minimum == stock);
+    clock.leave(fields);
+    policyFlag = 1;
+    CHECK(clock.enter(fields));
+    minimum = stock;
+    policyFlag = 0;
+    CHECK(!clock.enter(fields) && minimum == stock);
+    clock.leave(fields);
+    puts("PASS isolated and repeated menu timer resets, conflicting writes and invalid settings");
+}
+
 void timing() {
     LONG minimum = 0, lower = MenuClock::elapsedFloor;
     BYTE policyFlag = 1;
@@ -260,9 +316,9 @@ void runtimeProfiles() {
 
 // Model Tequila's two appended sections in the private title fixture.
 // The original game ranges must still match in both mod-loader header states.
-void checkNativeTitle(BYTE* copy) {
+void checkNativeTitle(BYTE* copy, const Runtime& renderer) {
     const auto base = reinterpret_cast<Address>(copy);
-    constexpr char build[] = "207a096cdfc8-20261226230847";
+    const auto build = renderer.build;
     CHECK(!compatibleGame(base, build));
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(copy);
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(copy + dos->e_lfanew);
@@ -284,12 +340,19 @@ void checkNativeTitle(BYTE* copy) {
     *reinterpret_cast<DWORD*>(kept + 48) = gameSize;
     *reinterpret_cast<DWORD*>(kept + 60) = 10;
     *reinterpret_cast<DWORD*>(kept + 64) = gameSize + 72;
-    std::memcpy(kept + 72, build, sizeof(build));
+    CHECK(!build.empty() && build.size() < sections[10].Misc.VirtualSize - 72);
+    std::memcpy(kept + 72, build.data(), build.size());
+    kept[72 + build.size()] = 0;
     CHECK(compatibleGame(base, build));
+    for (const auto& other : builds) {
+        if (other.module == tequilaNative && other.build != build)
+            CHECK(!compatibleGame(base, other.build));
+    }
     nt->OptionalHeader.SizeOfImage = gameSize + 0x2000;
     CHECK(compatibleGame(base, build) && !compatibleGame(base));
-    CHECK(!compatibleGame(base, "207a096cdfc8"));
-    for (auto offset : {0, 8, 39, 48, 60, 64, 72, 99}) {
+    CHECK(!compatibleGame(base, build.substr(0, build.size() - 1)));
+    const size_t offsets[] = {0, 8, 39, 48, 60, 64, 72, 72 + build.size()};
+    for (auto offset : offsets) {
         kept[offset] ^= 1;
         CHECK(!compatibleGame(base, build));
         kept[offset] ^= 1;
@@ -304,7 +367,8 @@ void checkNativeTitle(BYTE* copy) {
     CHECK(!compatibleGame(base, build));
     copy[flipReturn - 1] ^= 1;
     CHECK(compatibleGame(base, build));
-    puts("PASS Native PC title fixture, both image sizes, build pairing and layout guards");
+    CHECK(VirtualFree(kept, 4096, MEM_DECOMMIT));
+    std::printf("PASS %s title fixture, both image sizes, build pairing and layout guards\n", renderer.label);
 }
 
 // SEC_IMAGE_NO_EXECUTE maps PE sections in their normal layout without
@@ -342,7 +406,11 @@ void checkImage(const wchar_t* file, bool game) {
             }
         }
         CHECK(compatibleGame(local));
-        checkNativeTitle(copy);
+        for (const auto& renderer : builds) {
+            if (renderer.module != tequilaNative) continue;
+            std::memcpy(copy, data, 4096);
+            checkNativeTitle(copy, renderer);
+        }
         CHECK(VirtualFree(copy, 0, MEM_RELEASE));
         std::printf("PASS rejected incomplete image and %u single-byte changes\n", mutations);
     } else {
@@ -419,5 +487,6 @@ int wmain(int argc, wchar_t** argv) {
         swaps();
         rotation();
         timing();
+        menuTimerResets();
     }
 }

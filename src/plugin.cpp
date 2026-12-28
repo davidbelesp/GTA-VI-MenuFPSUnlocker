@@ -27,6 +27,7 @@ SRWLOCK clockLock = SRWLOCK_INIT;
 std::atomic<bool> refused{false};
 std::atomic<bool> enabled{false};
 std::atomic<unsigned> current{0}, frames{0}, flips{0}, origins{0}, changed{0}, failures{0};
+std::atomic<unsigned> reapplied{0};
 std::atomic<unsigned long long> blocked{0};
 
 void resetSamples() noexcept {
@@ -35,6 +36,7 @@ void resetSamples() noexcept {
     flips.store(0);
     origins.store(0);
     changed.store(0);
+    reapplied.store(0);
     blocked.store(0);
     refused.store(false);
 }
@@ -55,9 +57,13 @@ Action protectTime(Screen screen, Action action) noexcept {
         action = Action::original;
     } else if (!inMenu(screen)) {
         menuClock.leave(timer);
-    } else if (action != Action::original && !menuClock.enter(timer)) {
-        refused.store(true);
-        action = Action::original;
+    } else if (action != Action::original) {
+        if (!menuClock.enter(timer)) {
+            refused.store(true);
+            action = Action::original;
+        } else if (menuClock.reapplied()) {
+            ++reapplied;
+        }
     }
     ReleaseSRWLockExclusive(&clockLock);
     return action;
@@ -101,11 +107,12 @@ void report(DiagnosticLog& log, unsigned state, ULONGLONG elapsed, double freque
     const double ms = blocked.exchange(0) * 1000.0 / frequency;
     const double fps = elapsed ? count * 1000.0 / static_cast<double>(elapsed) : 0;
     log.line("screen=%s pause=%d map=%d elapsed_ms=%llu frames=%u native_fps=%.2f "
-             "wait_ms=%.3f flips=%u blocking_origins=%u converted=%u timer_ms=%lu clock_ratio=%.3f",
+             "wait_ms=%.3f flips=%u blocking_origins=%u converted=%u timer_ms=%lu clock_ratio=%.3f "
+             "timer_reapplied=%u",
              screens[state & 3], static_cast<int>((state >> 8) & 255) - 1,
              static_cast<int>((state >> 16) & 255) - 1, elapsed, count, fps, ms,
              flips.exchange(0), origins.exchange(0), changed.exchange(0), timerMs,
-             timerMs / static_cast<double>(elapsed));
+             timerMs / static_cast<double>(elapsed), reapplied.exchange(0));
 }
 
 DWORD WINAPI worker(void*) noexcept {
